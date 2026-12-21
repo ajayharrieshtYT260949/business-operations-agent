@@ -240,25 +240,91 @@ TOOL_REGISTRY = {
     "draft_email": draft_email,
 }
 
+TOOL_RISK_LEVELS = {
+    "query_sales": "READ",
+    "search_kb": "READ",
+    "calculate": "READ",
+    "draft_email": "WRITE",
+}
 
-def execute_tool(tool_name: str, arguments: dict):
+
+def get_tool_risk_level(tool_name: str, arguments: dict | None = None):
+    if tool_name not in TOOL_RISK_LEVELS:
+        raise ValueError(f"Unknown tool: {tool_name}")
+
+    if tool_name == "draft_email" and arguments:
+        if arguments.get("send") is True:
+            return "SEND_DELETE"
+
+    return TOOL_RISK_LEVELS[tool_name]
+
+def execute_tool(
+    tool_name: str,
+    arguments: dict,
+    approved: bool = False,
+):
     if tool_name not in TOOL_REGISTRY:
         raise ValueError(f"Unknown tool: {tool_name}")
 
     if not isinstance(arguments, dict):
         raise ValueError("Tool arguments must be a JSON object.")
 
+    risk_level = get_tool_risk_level(tool_name, arguments)
+
+    # SEND_DELETE actions cannot execute without approval.
+    if risk_level == "SEND_DELETE" and not approved:
+        raise PermissionError(
+            "Human approval is required before this action."
+        )
+
     schema = TOOL_SCHEMAS[tool_name]
     required = schema["required"]
     properties = schema["properties"]
 
-    if set(arguments) != set(properties):
+    allowed_fields = set(properties)
+
+    if tool_name == "draft_email":
+        allowed_fields.add("send")
+
+    if not set(required).issubset(arguments):
         raise ValueError(
-            f"Invalid arguments. Expected exactly: {required}"
+            f"Missing required arguments. Expected: {required}"
         )
+
+    if not set(arguments).issubset(allowed_fields):
+        raise ValueError("Unexpected tool arguments.")
 
     for field in required:
         if not isinstance(arguments[field], str):
             raise ValueError(f"{field} must be a string.")
+
+    if tool_name == "draft_email":
+        send = arguments.get("send", False)
+
+        if not isinstance(send, bool):
+            raise ValueError("send must be a boolean.")
+
+        email_arguments = {
+            key: value
+            for key, value in arguments.items()
+            if key != "send"
+        }
+
+        result = draft_email(**email_arguments)
+
+        if send:
+            return {
+                "status": "sent_simulated",
+                "risk_level": "SEND_DELETE",
+                "to": email_arguments["to"],
+                "subject": email_arguments["subject"],
+                "message": (
+                    "Human approval received. "
+                    "Email sending was simulated; "
+                    "no external email was sent."
+                ),
+            }
+
+        return result
 
     return TOOL_REGISTRY[tool_name](**arguments)

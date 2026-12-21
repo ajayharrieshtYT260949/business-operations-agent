@@ -6,6 +6,7 @@ import re
 import httpx
 from dotenv import load_dotenv
 
+from src.approvals import request_approval
 from src.memory import (
     new_run_id,
     retrieve_relevant_fact,
@@ -13,10 +14,18 @@ from src.memory import (
 )
 from src.tools import TOOL_SCHEMAS, execute_tool
 from src.guardrails import (
+    _mask_pii,
     check_input,
     check_output,
     wrap_untrusted_tool_output,
 )
+from src.database import (
+    get_execution_state,
+    save_execution_state,
+    update_run_status,
+)
+from src.audit import log_step
+from src.cost_control import record_token_usage
 
 load_dotenv()
 
@@ -24,7 +33,12 @@ OLLAMA_URL = os.getenv("OLLAMA_URL", "http://localhost:11434")
 MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:1.5b")
 
 MAX_ITERATIONS = int(os.getenv("MAX_ITERATIONS", "15"))
-MAX_TOKENS = int(os.getenv("MAX_TOKENS", "1500"))
+MAX_TOKENS = int(
+    os.getenv(
+        "MAX_TOKENS_PER_RUN",
+        os.getenv("MAX_TOKENS", "1200"),
+    )
+)
 
 FINAL_MARKER = "Final Answer:"
 
@@ -106,12 +120,10 @@ def parse_model_response(content):
 
     cleaned = content.strip()
 
-    # Remove Markdown code fences if Qwen adds them.
     if cleaned.startswith("```"):
         cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
         cleaned = re.sub(r"\s*```$", "", cleaned)
 
-    # Find and decode the first valid JSON object.
     decoder = json.JSONDecoder()
     parsed = None
 
@@ -164,11 +176,7 @@ def format_number(value):
 
 
 def build_action_plan(goal):
-    """
-    Identify the tools required for the goal.
-
-    Python validates the model's proposed action against this plan.
-    """
+    """Identify the tools required for the goal."""
 
     goal_lower = goal.lower()
     plan = []
@@ -203,7 +211,7 @@ def build_action_plan(goal):
 
     asks_for_email = bool(
         re.search(
-            r"\b(draft|write|compose|prepare)\b.*\bemail\b",
+            r"\b(draft|write|compose|prepare|send)\b.*\bemail\b",
             goal_lower,
         )
     )
@@ -271,9 +279,15 @@ def build_tool_arguments(tool_name, goal, observations):
         )
 
         subject_match = re.search(
-            r"\bsubject\s+(.+?)(?:\.|,\s*explain\b|\s+explain\b|$)",
+            r"\bsubject\s+(.+?)(?=\s+(?:and\s+)?(?:message|body)\b|,\s*explain\b|\s+explain\b|$)",
             goal,
             re.IGNORECASE,
+        )
+
+        body_match = re.search(
+            r"\b(?:message|body)\s+(.+?)\s*$",
+            goal,
+            re.IGNORECASE | re.DOTALL,
         )
 
         if not recipient_match:
@@ -285,7 +299,6 @@ def build_tool_arguments(tool_name, goal, observations):
         recipient = recipient_match.group(0)
         subject = subject_match.group(1).strip()
 
-        # Extract business facts from the user's request.
         month = extract_month(goal) or "the reporting period"
 
         revenue_match = re.search(
@@ -342,7 +355,10 @@ def build_tool_arguments(tool_name, goal, observations):
             "[Your Name]",
         ])
 
-        body = "\n".join(body_lines)
+        if body_match:
+            body = body_match.group(1).strip()
+        else:
+            body = "\n".join(body_lines)
 
         return {
             "to": recipient,
@@ -390,11 +406,19 @@ def build_final_answer(goal, observations):
                 )
 
         elif tool == "draft_email":
-            parts.append(
-                f"Email draft created for {result['to']} "
-                f"with subject '{result['subject']}'. "
-                "No email was sent."
-            )
+            if result.get("status") == "sent_simulated":
+                parts.append(
+                    f"Email send approved and simulated for "
+                    f"{result['to']} with subject "
+                    f"'{result['subject']}'. "
+                    "No external email was sent."
+                )
+            else:
+                parts.append(
+                    f"Email draft created for {result['to']} "
+                    f"with subject '{result['subject']}'. "
+                    "No email was sent."
+                )
 
     if not parts:
         return "The requested task could not be completed."
@@ -426,12 +450,7 @@ def add_message(messages, role, content):
 
 
 def estimate_prompt_tokens(messages):
-    """
-    Estimate prompt size before calling the model.
-
-    This is a conservative preflight check; Ollama's returned token
-    counts remain the source of actual usage.
-    """
+    """Estimate prompt size before calling the model."""
 
     total_characters = sum(
         len(message.get("content", ""))
@@ -441,8 +460,147 @@ def estimate_prompt_tokens(messages):
     return max(1, total_characters // 4)
 
 
-def run_agent(goal: str):
-    run_id = new_run_id()
+def persist_agent_checkpoint(
+    run_id,
+    state,
+    sanitized_goal,
+    plan,
+    completed_tools,
+    observations,
+    retries,
+    next_iteration,
+):
+    """Persist execution state with PII masking."""
+
+    checkpoint = {
+        "version": 1,
+        "goal": sanitized_goal,
+        "sanitized_goal": sanitized_goal,
+        "messages": state["messages"],
+        "plan": plan,
+        "completed_tools": sorted(completed_tools),
+        "observations": observations,
+        "retries": retries,
+        "steps": state["steps"],
+        "tokens_used": state["tokens_used"],
+        "next_iteration": next_iteration,
+    }
+
+    safe_checkpoint = json.loads(
+        _mask_pii(json.dumps(checkpoint, default=str))
+    )
+
+    save_execution_state(run_id, safe_checkpoint)
+
+
+def restore_approved_run(run_id, approved_action):
+    """Restore a paused run and record its approved protected action."""
+
+    checkpoint_row = get_execution_state(run_id)
+    checkpoint = checkpoint_row["execution_state"]
+
+    if not isinstance(checkpoint, dict):
+        raise ValueError("No valid execution checkpoint was found.")
+
+    if checkpoint.get("version") != 1:
+        raise ValueError("Unsupported checkpoint version.")
+
+    if approved_action.get("action_type") != "SEND_DELETE":
+        raise ValueError("Unsupported approved action.")
+
+    action_input = approved_action.get("action_input")
+
+    if not isinstance(action_input, dict):
+        raise ValueError("Approved action input is invalid.")
+
+    if action_input.get("send") is not True:
+        raise ValueError("Approved action is not a send operation.")
+
+    state = {
+        "goal": checkpoint["sanitized_goal"],
+        "messages": checkpoint["messages"],
+        "steps": checkpoint["steps"],
+        "tokens_used": checkpoint["tokens_used"],
+        "status": "running",
+    }
+
+    plan = checkpoint["plan"]
+    completed_tools = set(checkpoint["completed_tools"])
+    observations = checkpoint["observations"]
+    retries = checkpoint["retries"]
+    start_iteration = checkpoint["next_iteration"]
+
+    # The tool enforces approval independently.
+    result = execute_tool(
+        "draft_email",
+        action_input,
+        approved=True,
+    )
+
+    completed_tools.add("draft_email")
+
+    observations.append({
+        "tool": "draft_email",
+        "result": result,
+    })
+
+    observation = (
+        "Human approval received. "
+        "The protected email operation was simulated. "
+        "No external email was sent."
+    )
+
+    approval_step = start_iteration - 1
+
+    state["steps"].append({
+        "step": approval_step,
+        "thought": "Human approval received.",
+        "action": "SEND_DELETE_APPROVED",
+        "action_input": {
+            "pending_action_id": approved_action.get("id"),
+        },
+        "observation": observation,
+    })
+
+    log_step(
+        run_id=run_id,
+        step=approval_step,
+        thought="Human approval received.",
+        action="SEND_DELETE_APPROVED",
+        action_input={
+            "pending_action_id": approved_action.get("id"),
+        },
+        observation=observation,
+        tokens=0,
+        status="approved_and_executed",
+    )
+
+    add_message(
+        state["messages"],
+        "user",
+        f"Approval result: {observation}",
+    )
+
+    return (
+        state,
+        state["goal"],
+        plan,
+        completed_tools,
+        observations,
+        retries,
+        start_iteration,
+    )
+
+
+def run_agent(
+    goal: str,
+    run_id: str | None = None,
+    persist: bool = False,
+    user_id: str = "demo_user",
+    resume: bool = False,
+    approved_action: dict | None = None,
+):
+    run_id = run_id or new_run_id()
 
     state = {
         "goal": goal,
@@ -452,61 +610,89 @@ def run_agent(goal: str):
         "status": "running",
     }
 
-    # Validate the original request before memory retrieval or model use.
-    input_result = check_input(goal)
+    start_iteration = 1
 
-    if not input_result["allowed"]:
-        state["status"] = "blocked"
-        state["reason"] = input_result["reason"]
-        print("\nINPUT BLOCKED BY GUARDRAILS")
-        print(f"Reason: {input_result['reason']}")
-        return state
+    if resume:
+        if not persist:
+            raise ValueError("Resumption requires a persistent run.")
 
-    # Only the sanitized version is placed in the LLM conversation.
-    sanitized_goal = input_result["sanitized_text"]
+        if not isinstance(approved_action, dict):
+            raise ValueError("Approved action details are required.")
 
-    system_message = (
-        SYSTEM_PROMPT
-        + "\nTool schemas:\n"
-        + json.dumps(TOOL_SCHEMAS)
-    )
+        (
+            state,
+            sanitized_goal,
+            plan,
+            completed_tools,
+            observations,
+            retries,
+            start_iteration,
+        ) = restore_approved_run(run_id, approved_action)
 
-    state["messages"].append({
-        "role": "system",
-        "content": system_message,
-    })
+        goal = sanitized_goal
 
-    try:
-        remembered_fact = retrieve_relevant_fact(goal)
+        print(f"\nResuming run: {run_id}")
+        print("Human approval received.")
+        print("Protected operation simulated; no external email sent.")
 
-        if remembered_fact:
-            print(
-                f"\nRetrieved memory (context only): {remembered_fact}"
-            )
+    else:
+        # Validate the original request before memory retrieval or model use.
+        input_result = check_input(goal)
 
-    except Exception as error:
-        print(f"Memory retrieval warning: {error}")
+        if not input_result["allowed"]:
+            state["status"] = "blocked"
+            state["reason"] = input_result["reason"]
 
-    add_message(
-        state["messages"],
-        "user",
-        f"Current user goal: {sanitized_goal}",
-    )
+            if persist:
+                update_run_status(run_id, state["status"])
 
-    # Python plans from the original request; the LLM only receives
-    # the sanitized request. This preserves exact tool arguments while
-    # preventing unmasked PII from entering the model prompt.
-    plan = build_action_plan(goal)
-    completed_tools = set()
-    observations = []
-    retries = {}
+            print("\nINPUT BLOCKED BY GUARDRAILS")
+            print(f"Reason: {input_result['reason']}")
 
-    print(f"\n{'=' * 60}")
-    print(f"RUN ID: {run_id}")
-    print(f"GOAL: {goal}")
-    print(f"{'=' * 60}")
+            return state
 
-    for iteration in range(1, MAX_ITERATIONS + 1):
+        sanitized_goal = input_result["sanitized_text"]
+
+        system_message = (
+            SYSTEM_PROMPT
+            + "\nTool schemas:\n"
+            + json.dumps(TOOL_SCHEMAS)
+        )
+
+        state["messages"].append({
+            "role": "system",
+            "content": system_message,
+        })
+
+        try:
+            remembered_fact = retrieve_relevant_fact(goal)
+
+            if remembered_fact:
+                print(
+                    f"\nRetrieved memory (context only): {remembered_fact}"
+                )
+
+        except Exception as error:
+            print(f"Memory retrieval warning: {error}")
+
+        add_message(
+            state["messages"],
+            "user",
+            f"Current user goal: {sanitized_goal}",
+        )
+
+        plan = build_action_plan(goal)
+
+        completed_tools = set()
+        observations = []
+        retries = {}
+
+        print(f"\n{'=' * 60}")
+        print(f"RUN ID: {run_id}")
+        print(f"GOAL: {goal}")
+        print(f"{'=' * 60}")
+
+    for iteration in range(start_iteration, MAX_ITERATIONS + 1):
 
         expected_tool = next(
             (
@@ -517,9 +703,9 @@ def run_agent(goal: str):
             None,
         )
 
-        # Important: finish without another model call when all tools
-        # have completed. This avoids unnecessary token consumption.
+        # Finish without another model call when all tools are complete.
         if expected_tool is None:
+
             raw_answer = build_final_answer(goal, observations)
             output_result = check_output(raw_answer)
             answer = output_result["safe_text"]
@@ -545,13 +731,52 @@ def run_agent(goal: str):
             print("Action: final")
             print(f"Observation: {observation}")
 
+            if persist:
+                log_step(
+                    run_id=run_id,
+                    step=iteration,
+                    thought="All planned tools have completed.",
+                    action="final",
+                    action_input={"answer": answer},
+                    observation=observation,
+                    tokens=0,
+                    status=state["status"],
+                )
+
+                persist_agent_checkpoint(
+                    run_id=run_id,
+                    state=state,
+                    sanitized_goal=sanitized_goal,
+                    plan=plan,
+                    completed_tools=completed_tools,
+                    observations=observations,
+                    retries=retries,
+                    next_iteration=iteration + 1,
+                )
+
+                update_run_status(run_id, state["status"])
+
             break
 
         remaining = MAX_TOKENS - state["tokens_used"]
 
         if remaining <= 0:
             state["status"] = "token_budget_exceeded"
+
             print("\nToken budget reached. Stopping safely.")
+
+            if persist:
+                persist_agent_checkpoint(
+                    run_id=run_id,
+                    state=state,
+                    sanitized_goal=sanitized_goal,
+                    plan=plan,
+                    completed_tools=completed_tools,
+                    observations=observations,
+                    retries=retries,
+                    next_iteration=iteration,
+                )
+
             break
 
         recent_observations = []
@@ -560,6 +785,7 @@ def run_agent(goal: str):
             wrapped_result = wrap_untrusted_tool_output(
                 json.dumps(item["result"], default=str)
             )
+
             recent_observations.append({
                 "tool": item["tool"],
                 "result": wrapped_result,
@@ -575,16 +801,28 @@ def run_agent(goal: str):
 
         add_message(state["messages"], "user", prompt)
 
-        # Estimate the input cost and reserve the remaining budget
-        # for the model response.
         estimated_prompt = estimate_prompt_tokens(state["messages"])
 
         if estimated_prompt >= remaining:
             state["status"] = "token_budget_exceeded"
+
             print(
                 "\nToken budget guard: insufficient budget for "
                 "another model request."
             )
+
+            if persist:
+                persist_agent_checkpoint(
+                    run_id=run_id,
+                    state=state,
+                    sanitized_goal=sanitized_goal,
+                    plan=plan,
+                    completed_tools=completed_tools,
+                    observations=observations,
+                    retries=retries,
+                    next_iteration=iteration,
+                )
+
             break
 
         output_limit = min(180, remaining - estimated_prompt)
@@ -592,6 +830,7 @@ def run_agent(goal: str):
 
         model_thought = "Python validated the next required action."
         proposed_action = "model_error"
+        used_tokens = 0
 
         try:
             content, used_tokens = ask_model(
@@ -601,7 +840,49 @@ def run_agent(goal: str):
 
             state["tokens_used"] += used_tokens
 
-            # Check actual Ollama token usage before executing a tool.
+            if persist:
+                usage = record_token_usage(run_id, used_tokens)
+
+                if usage["budget_exceeded"]:
+                    state["status"] = "token_budget_exceeded"
+
+                    observation = (
+                        "Actual token usage exceeded the configured budget. "
+                        "The proposed tool was not executed."
+                    )
+
+                    state["steps"].append({
+                        "step": iteration,
+                        "thought": "Database token budget guard stopped execution.",
+                        "action": "budget_guard",
+                        "action_input": {},
+                        "observation": observation,
+                    })
+
+                    log_step(
+                        run_id=run_id,
+                        step=iteration,
+                        thought="Database token budget exceeded.",
+                        action="budget_guard",
+                        action_input={},
+                        observation=observation,
+                        tokens=used_tokens,
+                        status="token_budget_exceeded",
+                    )
+
+                    persist_agent_checkpoint(
+                        run_id=run_id,
+                        state=state,
+                        sanitized_goal=sanitized_goal,
+                        plan=plan,
+                        completed_tools=completed_tools,
+                        observations=observations,
+                        retries=retries,
+                        next_iteration=iteration,
+                    )
+
+                    break
+
             if used_tokens > remaining:
                 observation = (
                     "Token budget exceeded during model generation. "
@@ -616,8 +897,30 @@ def run_agent(goal: str):
                     "observation": observation,
                 })
 
+                if persist:
+                    log_step(
+                        run_id=run_id,
+                        step=iteration,
+                        thought="Token budget guard stopped execution.",
+                        action="budget_guard",
+                        action_input={},
+                        observation=observation,
+                        tokens=used_tokens,
+                        status="token_budget_exceeded",
+                    )
+
+                    persist_agent_checkpoint(
+                        run_id=run_id,
+                        state=state,
+                        sanitized_goal=sanitized_goal,
+                        plan=plan,
+                        completed_tools=completed_tools,
+                        observations=observations,
+                        retries=retries,
+                        next_iteration=iteration,
+                    )
+
                 print(f"\nStep {iteration}")
-                print("Thought: Token budget guard stopped execution.")
                 print("Action: budget_guard")
                 print(f"Observation: {observation}")
 
@@ -625,6 +928,7 @@ def run_agent(goal: str):
                 break
 
             decision = parse_model_response(content)
+
             model_thought = decision["thought"]
             proposed_action = decision["action"]
 
@@ -656,9 +960,9 @@ def run_agent(goal: str):
                 f"'{expected_tool}' based on the user's goal."
             )
 
-        # Always initialize these for the current iteration.
         action_input = {}
         result = None
+        tool_succeeded = False
 
         try:
             action_input = build_tool_arguments(
@@ -666,6 +970,76 @@ def run_agent(goal: str):
                 goal,
                 observations,
             )
+
+            send_requested = (
+                action == "draft_email"
+                and bool(
+                    re.search(
+                        r"\bsend\b.*\bemail\b",
+                        goal.lower(),
+                    )
+                )
+            )
+
+            if send_requested:
+
+                if not persist:
+                    raise ValueError(
+                        "Email sending approval requires a persistent run."
+                    )
+
+                action_input["send"] = True
+
+                pending = request_approval(
+                    run_id=run_id,
+                    user_id=user_id,
+                    action_type="SEND_DELETE",
+                    action_input=action_input,
+                )
+
+                observation = (
+                    "Protected email action is waiting for human approval. "
+                    f"Pending action ID: {pending['id']}. "
+                    "The action has not been executed."
+                )
+
+                state["status"] = "awaiting_approval"
+
+                state["steps"].append({
+                    "step": iteration,
+                    "thought": model_thought,
+                    "action": "SEND_DELETE",
+                    "action_input": action_input,
+                    "observation": observation,
+                })
+
+                log_step(
+                    run_id=run_id,
+                    step=iteration,
+                    thought="Human approval required for email sending.",
+                    action="SEND_DELETE",
+                    action_input=action_input,
+                    observation=observation,
+                    tokens=used_tokens,
+                    status="pending_approval",
+                )
+
+                persist_agent_checkpoint(
+                    run_id=run_id,
+                    state=state,
+                    sanitized_goal=sanitized_goal,
+                    plan=plan,
+                    completed_tools=completed_tools,
+                    observations=observations,
+                    retries=retries,
+                    next_iteration=iteration + 1,
+                )
+
+                print(f"\nStep {iteration}")
+                print("Action: SEND_DELETE")
+                print(f"Observation: {observation}")
+
+                break
 
             result = execute_tool(action, action_input)
 
@@ -679,6 +1053,7 @@ def run_agent(goal: str):
             })
 
             retries[action] = 0
+            tool_succeeded = True
 
         except Exception as error:
             retries[action] = retries.get(action, 0) + 1
@@ -698,6 +1073,29 @@ def run_agent(goal: str):
             "action_input": action_input,
             "observation": observation,
         })
+
+        if persist:
+            log_step(
+                run_id=run_id,
+                step=iteration,
+                thought=model_thought,
+                action=action,
+                action_input=action_input,
+                observation=observation,
+                tokens=used_tokens,
+                status="completed" if tool_succeeded else "failed",
+            )
+
+            persist_agent_checkpoint(
+                run_id=run_id,
+                state=state,
+                sanitized_goal=sanitized_goal,
+                plan=plan,
+                completed_tools=completed_tools,
+                observations=observations,
+                retries=retries,
+                next_iteration=iteration + 1,
+            )
 
         print(f"\nStep {iteration}")
         print(f"Thought: {model_thought}")
@@ -738,7 +1136,6 @@ def run_agent(goal: str):
         final_answer = build_final_answer(goal, observations)
         final_output = check_output(final_answer)
 
-        # Defensive second check before storing generated content.
         if not final_output["allowed"]:
             state["status"] = "blocked_output"
             state["reason"] = final_output["reason"]
@@ -746,7 +1143,7 @@ def run_agent(goal: str):
 
     if state["status"] == "completed":
         facts = [
-            f"User goal: {goal}",
+            f"User goal: {sanitized_goal}",
             f"Agent result: {final_answer}",
         ]
 
@@ -760,5 +1157,8 @@ def run_agent(goal: str):
     print(f"\nStatus: {state['status']}")
     print(f"Tokens used: {state['tokens_used']}")
     print(f"Steps executed: {len(state['steps'])}")
+
+    if persist and state["status"] != "awaiting_approval":
+        update_run_status(run_id, state["status"])
 
     return state
