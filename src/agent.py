@@ -175,6 +175,7 @@ def format_number(value):
     return f"{float(value):,.2f}".rstrip("0").rstrip(".")
 
 
+
 def build_action_plan(goal):
     """Identify the tools required for the goal."""
 
@@ -199,6 +200,16 @@ def build_action_plan(goal):
         re.search(r"\b\d+(?:\.\d+)?\s*(?:percent|%)", goal_lower)
     )
 
+    asks_for_direct_calculation = (
+        any(
+            word in goal_lower
+            for word in ("calculate", "compute", "multiply", "divide")
+        )
+        and len(
+            re.findall(r"\b\d+(?:\.\d+)?\b", goal_lower)
+        ) >= 2
+    )
+
     asks_for_kb = any(
         phrase in goal_lower
         for phrase in (
@@ -219,7 +230,10 @@ def build_action_plan(goal):
     if asks_for_sales:
         plan.append("query_sales")
 
-    if asks_for_sales and asks_for_percentage:
+    if (
+        (asks_for_sales and asks_for_percentage)
+        or asks_for_direct_calculation
+    ):
         plan.append("calculate")
 
     if asks_for_kb:
@@ -229,6 +243,7 @@ def build_action_plan(goal):
         plan.append("draft_email")
 
     return plan
+
 
 
 def build_tool_arguments(tool_name, goal, observations):
@@ -247,30 +262,61 @@ def build_tool_arguments(tool_name, goal, observations):
     if tool_name == "search_kb":
         return {"query": goal}
 
+
     if tool_name == "calculate":
         percentage_match = re.search(
             r"(\d+(?:\.\d+)?)\s*(?:percent|%)",
             goal_lower,
         )
 
-        if not percentage_match:
-            raise ValueError("Could not identify the percentage.")
+        if percentage_match:
+            percentage = float(percentage_match.group(1))
+            revenue = None
 
-        percentage = float(percentage_match.group(1))
-        revenue = None
+            for observation in observations:
+                result = observation.get("result")
 
-        for observation in observations:
-            result = observation.get("result")
+                if isinstance(result, dict) and "revenue" in result:
+                    revenue = result["revenue"]
 
-            if isinstance(result, dict) and "revenue" in result:
-                revenue = result["revenue"]
+            if revenue is None:
+                raise ValueError(
+                    "No sales revenue is available for calculation."
+                )
 
-        if revenue is None:
-            raise ValueError("No sales revenue is available for calculation.")
+            expression = f"{revenue} * {percentage} / 100"
 
-        expression = f"{revenue} * {percentage} / 100"
+        else:
+            numbers = re.findall(
+                r"\b\d+(?:\.\d+)?\b",
+                goal_lower,
+            )
+
+            if len(numbers) < 2:
+                raise ValueError(
+                    "Could not identify two numbers for calculation."
+                )
+
+            first_number, second_number = numbers[:2]
+
+            if any(
+                word in goal_lower
+                for word in ("multiply", "product")
+            ):
+                operator = "*"
+            elif "divide" in goal_lower:
+                operator = "/"
+            elif "subtract" in goal_lower:
+                operator = "-"
+            else:
+                operator = "+"
+
+            expression = (
+                f"{first_number} {operator} {second_number}"
+            )
 
         return {"expression": expression}
+
 
     if tool_name == "draft_email":
         recipient_match = re.search(
@@ -406,18 +452,17 @@ def build_final_answer(goal, observations):
                 )
 
         elif tool == "draft_email":
+            subject = result.get("subject", "the requested subject")
+
             if result.get("status") == "sent_simulated":
                 parts.append(
-                    f"Email send approved and simulated for "
-                    f"{result['to']} with subject "
-                    f"'{result['subject']}'. "
-                    "No external email was sent."
+                    f"Email send approved and simulated with subject "
+                    f"'{subject}'. No external email was sent."
                 )
             else:
                 parts.append(
-                    f"Email draft created for {result['to']} "
-                    f"with subject '{result['subject']}'. "
-                    "No email was sent."
+                    f"Email draft created for review with subject "
+                    f"'{subject}'. No email was sent."
                 )
 
     if not parts:

@@ -1,0 +1,815 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Business Operations Agent | Dashboard</title>
+
+    <style>
+        :root {
+            --bg: #0b1120;
+            --sidebar: #101a2d;
+            --panel: #151f33;
+            --panel-light: #1c2940;
+            --border: #293750;
+            --text: #e8eef8;
+            --muted: #91a0b8;
+            --blue: #648cff;
+            --green: #32c48d;
+            --red: #f06b78;
+            --yellow: #f3bd5b;
+        }
+
+        * {
+            box-sizing: border-box;
+        }
+
+        body {
+            margin: 0;
+            font-family: Inter, Segoe UI, Arial, sans-serif;
+            background: var(--bg);
+            color: var(--text);
+        }
+
+        button, textarea {
+            font: inherit;
+        }
+
+        .layout {
+            display: flex;
+            min-height: 100vh;
+        }
+
+        .sidebar {
+            width: 245px;
+            background: var(--sidebar);
+            border-right: 1px solid var(--border);
+            padding: 28px 20px;
+            flex-shrink: 0;
+        }
+
+        .brand {
+            font-size: 18px;
+            font-weight: 750;
+            line-height: 1.5;
+            margin-bottom: 45px;
+        }
+
+        .brand span {
+            color: var(--blue);
+        }
+
+        .nav-label {
+            font-size: 11px;
+            color: var(--muted);
+            text-transform: uppercase;
+            letter-spacing: 1.5px;
+            margin-bottom: 14px;
+        }
+
+        .nav-item {
+            padding: 13px;
+            border-radius: 8px;
+            margin-bottom: 8px;
+            color: var(--muted);
+            font-size: 14px;
+        }
+
+        .nav-item.active {
+            background: #243657;
+            color: white;
+        }
+
+        .sidebar-note {
+            margin-top: 45px;
+            padding: 14px;
+            border: 1px solid var(--border);
+            border-radius: 9px;
+            color: var(--muted);
+            font-size: 12px;
+            line-height: 1.6;
+        }
+
+        .main {
+            flex: 1;
+            min-width: 0;
+            padding: 30px 36px;
+            max-width: 1600px;
+        }
+
+        .topbar {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 15px;
+            margin-bottom: 30px;
+        }
+
+        h1 {
+            font-size: 25px;
+            margin: 0 0 7px;
+        }
+
+        .subtitle {
+            color: var(--muted);
+            font-size: 13px;
+            margin: 0;
+        }
+
+        .connection {
+            color: var(--green);
+            font-size: 12px;
+            background: #12352f;
+            border: 1px solid #20594a;
+            padding: 9px 13px;
+            border-radius: 20px;
+        }
+
+        .stats {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 16px;
+            margin-bottom: 22px;
+        }
+
+        .stat, .panel {
+            background: var(--panel);
+            border: 1px solid var(--border);
+            border-radius: 12px;
+        }
+
+        .stat {
+            padding: 20px;
+        }
+
+        .stat-label {
+            color: var(--muted);
+            font-size: 12px;
+            margin-bottom: 12px;
+        }
+
+        .stat-value {
+            font-size: 21px;
+            font-weight: 700;
+        }
+
+        .content-grid {
+            display: grid;
+            grid-template-columns: minmax(0, 1.5fr) minmax(280px, 1fr);
+            gap: 20px;
+            align-items: start;
+        }
+
+        .panel {
+            padding: 22px;
+            margin-bottom: 20px;
+        }
+
+        .panel-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 12px;
+            margin-bottom: 18px;
+        }
+
+        h2 {
+            font-size: 16px;
+            margin: 0;
+        }
+
+        .section-label {
+            color: var(--muted);
+            font-size: 11px;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+        }
+
+        textarea {
+            width: 100%;
+            min-height: 115px;
+            background: #0e1729;
+            border: 1px solid var(--border);
+            border-radius: 9px;
+            padding: 15px;
+            color: var(--text);
+            resize: vertical;
+            outline: none;
+        }
+
+        textarea:focus {
+            border-color: var(--blue);
+        }
+
+        textarea::placeholder {
+            color: #75849b;
+        }
+
+        .examples {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            margin: 12px 0;
+        }
+
+        .example {
+            background: var(--panel-light);
+            border: 1px solid var(--border);
+            color: #b8c8e2;
+            border-radius: 6px;
+            padding: 7px 10px;
+            font-size: 11px;
+            cursor: pointer;
+        }
+
+        .example:hover {
+            border-color: var(--blue);
+        }
+
+        .primary-button {
+            background: var(--blue);
+            color: white;
+            border: 0;
+            padding: 11px 20px;
+            border-radius: 7px;
+            cursor: pointer;
+            font-weight: 600;
+        }
+
+        button:disabled {
+            opacity: .5;
+            cursor: not-allowed;
+        }
+
+        .status-pill {
+            font-size: 11px;
+            color: var(--yellow);
+            background: #3a3020;
+            border-radius: 20px;
+            padding: 7px 11px;
+        }
+
+        .run-info {
+            color: var(--muted);
+            font-size: 12px;
+            margin-top: 15px;
+            overflow-wrap: anywhere;
+        }
+
+        #message {
+            margin-top: 13px;
+            font-size: 12px;
+            color: var(--yellow);
+            white-space: pre-wrap;
+        }
+
+        .timeline {
+            border-left: 1px solid var(--border);
+            margin-left: 7px;
+            padding-left: 19px;
+        }
+
+        .step {
+            position: relative;
+            background: #111b2e;
+            border: 1px solid var(--border);
+            padding: 15px;
+            border-radius: 9px;
+            margin-bottom: 15px;
+            overflow-wrap: anywhere;
+        }
+
+        .step::before {
+            content: "";
+            position: absolute;
+            left: -25px;
+            top: 18px;
+            width: 9px;
+            height: 9px;
+            border-radius: 50%;
+            background: var(--blue);
+        }
+
+        .step-title {
+            font-size: 13px;
+            font-weight: 700;
+            margin-bottom: 12px;
+        }
+
+        .step-detail {
+            color: var(--muted);
+            font-size: 12px;
+            line-height: 1.65;
+            margin-top: 6px;
+        }
+
+        pre {
+            white-space: pre-wrap;
+            overflow-wrap: anywhere;
+            background: #0b1322;
+            padding: 10px;
+            border-radius: 6px;
+            color: #b9c8e0;
+            font-size: 11px;
+            line-height: 1.5;
+        }
+
+        .approval-card {
+            background: #111b2e;
+            border: 1px solid #65502d;
+            padding: 15px;
+            border-radius: 9px;
+            margin-bottom: 13px;
+            overflow-wrap: anywhere;
+        }
+
+        .approval-title {
+            font-size: 13px;
+            font-weight: 700;
+            margin-bottom: 10px;
+        }
+
+        .approval-detail {
+            color: var(--muted);
+            font-size: 11px;
+            line-height: 1.6;
+        }
+
+        .approve-button, .reject-button {
+            border: 0;
+            border-radius: 6px;
+            padding: 9px 13px;
+            margin: 12px 7px 0 0;
+            cursor: pointer;
+            color: white;
+            font-size: 12px;
+        }
+
+        .approve-button {
+            background: #167b58;
+        }
+
+        .reject-button {
+            background: #a83b4a;
+        }
+
+        .empty {
+            color: var(--muted);
+            font-size: 12px;
+            padding: 15px 0;
+        }
+
+        .footer {
+            color: #6e7d96;
+            font-size: 11px;
+            text-align: center;
+            padding: 12px;
+        }
+
+        @media (max-width: 900px) {
+            .sidebar {
+                width: 190px;
+            }
+
+            .content-grid {
+                grid-template-columns: 1fr;
+            }
+        }
+
+        @media (max-width: 650px) {
+            .layout {
+                display: block;
+            }
+
+            .sidebar {
+                width: 100%;
+                padding: 15px;
+                border-right: 0;
+                border-bottom: 1px solid var(--border);
+            }
+
+            .brand {
+                margin-bottom: 12px;
+            }
+
+            .nav-label, .sidebar-note {
+                display: none;
+            }
+
+            .nav-item {
+                display: inline-block;
+                margin: 0 5px 0 0;
+                padding: 8px;
+            }
+
+            .main {
+                padding: 22px 15px;
+            }
+
+            .stats {
+                grid-template-columns: 1fr;
+            }
+
+            .topbar {
+                align-items: flex-start;
+                flex-direction: column;
+            }
+        }
+    </style>
+</head>
+
+<body>
+
+<div class="layout">
+
+    <aside class="sidebar">
+        <div class="brand">Business <span>Operations</span><br>Agent</div>
+
+        <div class="nav-label">Workspace</div>
+        <div class="nav-item active">▦ &nbsp; Agent Dashboard</div>
+        <div class="nav-item">◷ &nbsp; Execution Monitor</div>
+        <div class="nav-item">✓ &nbsp; Human Approvals</div>
+
+        <div class="sidebar-note">
+            <strong>Agent Safety</strong><br>
+            Guardrails, approval controls, audit logging and token limits are active.
+        </div>
+    </aside>
+
+    <main class="main">
+
+        <header class="topbar">
+            <div>
+                <h1>Agent Operations Dashboard</h1>
+                <p class="subtitle">
+                    Monitor agent execution, review protected actions and inspect results.
+                </p>
+            </div>
+            <div class="connection">● Local Agent Interface</div>
+        </header>
+
+        <section class="stats">
+
+            <div class="stat">
+                <div class="stat-label">Current Run Status</div>
+                <div class="stat-value" id="runStatus">Idle</div>
+            </div>
+
+            <div class="stat">
+                <div class="stat-label">Execution Steps</div>
+                <div class="stat-value" id="stepCount">0</div>
+            </div>
+
+            <div class="stat">
+                <div class="stat-label">Pending Approvals</div>
+                <div class="stat-value" id="approvalCount">0</div>
+            </div>
+
+        </section>
+
+        <div class="content-grid">
+
+            <div>
+
+                <section class="panel">
+
+                    <div class="panel-header">
+                        <h2>Launch Agent</h2>
+                        <span class="section-label">New execution</span>
+                    </div>
+
+                    <textarea
+                        id="goal"
+                        placeholder="Describe the business task you want the AI agent to complete..."
+                    ></textarea>
+
+                    <div class="examples">
+                        <button class="example" onclick="setGoal('Calculate the total revenue if 120 products are sold at 500 each.')">
+                            Revenue calculation
+                        </button>
+
+                        <button class="example" onclick="setGoal('Find the sales revenue for January.')">
+                            Sales lookup
+                        </button>
+
+                        <button class="example" onclick="setGoal('Search the knowledge base for the company reporting policy.')">
+                            Knowledge lookup
+                        </button>
+                    </div>
+
+                    <button
+                        class="primary-button"
+                        id="runButton"
+                        onclick="startRun()"
+                    >
+                        ▶ &nbsp; Execute Agent
+                    </button>
+
+                    <div id="message"></div>
+
+                    <div class="run-info" id="runId">
+                        No execution selected.
+                    </div>
+
+                </section>
+
+                <section class="panel">
+
+                    <div class="panel-header">
+                        <h2>Execution Timeline</h2>
+                        <span class="section-label">Agent activity</span>
+                    </div>
+
+                    <div class="timeline" id="steps">
+                        <div class="empty">Execution steps will appear here.</div>
+                    </div>
+
+                </section>
+
+            </div>
+
+            <div>
+
+                <section class="panel">
+
+                    <div class="panel-header">
+                        <h2>Human Approval Queue</h2>
+                        <span class="status-pill">Review required</span>
+                    </div>
+
+                    <div id="approvals">
+                        <div class="empty">No pending approvals.</div>
+                    </div>
+
+                </section>
+
+                <section class="panel">
+
+                    <div class="panel-header">
+                        <h2>Execution Information</h2>
+                    </div>
+
+                    <div class="step-detail">
+                        <p><strong>Agent:</strong> Business Operations Agent</p>
+                        <p><strong>Model:</strong> Local Ollama</p>
+                        <p><strong>Approval:</strong> Human-in-the-loop</p>
+                        <p><strong>Audit:</strong> Execution steps recorded</p>
+                        <p><strong>Cost control:</strong> Token budget enforced</p>
+                    </div>
+
+                </section>
+
+            </div>
+
+        </div>
+
+        <div class="footer">
+            Business Operations Agent · Task 4 Demo
+        </div>
+
+    </main>
+
+</div>
+
+<script>
+    let currentRunId = null;
+    let refreshTimer = null;
+
+    const messageElement = document.getElementById("message");
+    const stepsElement = document.getElementById("steps");
+    const approvalsElement = document.getElementById("approvals");
+    const statusElement = document.getElementById("runStatus");
+    const stepCountElement = document.getElementById("stepCount");
+    const approvalCountElement = document.getElementById("approvalCount");
+    const runIdElement = document.getElementById("runId");
+    const runButton = document.getElementById("runButton");
+
+    function showMessage(message) {
+        messageElement.textContent = message;
+    }
+
+    function setGoal(value) {
+        document.getElementById("goal").value = value;
+    }
+
+    async function apiRequest(url, options = {}) {
+        const response = await fetch(url, {
+            ...options,
+            headers: {
+                "Content-Type": "application/json",
+                ...(options.headers || {})
+            }
+        });
+
+        const data = await response.json();
+
+        if (!response.ok) {
+            throw new Error(data.detail || "Request failed.");
+        }
+
+        return data;
+    }
+
+    async function startRun() {
+        const goal = document.getElementById("goal").value.trim();
+
+        if (!goal) {
+            showMessage("Please enter a business goal.");
+            return;
+        }
+
+        runButton.disabled = true;
+        showMessage("Agent execution in progress...");
+        statusElement.textContent = "Running";
+        stepsElement.textContent = "Waiting for execution results...";
+
+        try {
+            const data = await apiRequest("/runs", {
+                method: "POST",
+                body: JSON.stringify({
+                    user_id: "task4-demo-user",
+                    goal: goal
+                })
+            });
+
+            currentRunId = data.run_id;
+
+            runIdElement.textContent = "Run ID: " + currentRunId;
+            statusElement.textContent = data.status || "Unknown";
+
+            await refreshRun();
+            await refreshApprovals();
+
+            showMessage("Execution finished: " + data.status);
+
+            if (refreshTimer) {
+                clearInterval(refreshTimer);
+            }
+
+            refreshTimer = setInterval(async () => {
+                await refreshRun();
+                await refreshApprovals();
+            }, 2000);
+
+        } catch (error) {
+            statusElement.textContent = "Error";
+            showMessage("Execution failed: " + error.message);
+        } finally {
+            runButton.disabled = false;
+        }
+    }
+
+    async function refreshRun() {
+        if (!currentRunId) return;
+
+        try {
+            const data = await apiRequest(
+                "/runs/" + encodeURIComponent(currentRunId)
+            );
+
+            statusElement.textContent =
+                data.run.status || "Unknown";
+
+            renderSteps(data.steps || []);
+
+        } catch (error) {
+            showMessage("Run refresh failed: " + error.message);
+        }
+    }
+
+    function renderSteps(steps) {
+        stepsElement.replaceChildren();
+        stepCountElement.textContent = steps.length;
+
+        if (!steps.length) {
+            stepsElement.textContent = "No execution steps recorded.";
+            return;
+        }
+
+        steps.forEach(step => {
+            const card = document.createElement("div");
+            card.className = "step";
+
+            const heading = document.createElement("div");
+            heading.className = "step-title";
+            heading.textContent =
+                "Step " + (step.step ?? "") + " · " +
+                (step.action ?? "Unknown action");
+
+            const details = document.createElement("pre");
+
+            details.textContent = [
+                "Status: " + (step.status ?? "N/A"),
+                "Thought: " + (step.thought ?? "N/A"),
+                "Input: " + JSON.stringify(step.action_input ?? {}),
+                "Observation: " + (step.observation ?? "N/A"),
+                "Tokens: " + (step.tokens ?? 0)
+            ].join("\n");
+
+            card.append(heading, details);
+            stepsElement.appendChild(card);
+        });
+    }
+
+    async function refreshApprovals() {
+        try {
+            const actions = await apiRequest("/pending-actions");
+            renderApprovals(actions);
+        } catch (error) {
+            approvalsElement.textContent =
+                "Could not load approvals: " + error.message;
+        }
+    }
+
+    function renderApprovals(actions) {
+        approvalsElement.replaceChildren();
+        approvalCountElement.textContent = actions.length;
+
+        if (!actions.length) {
+            approvalsElement.textContent = "No pending approvals.";
+            return;
+        }
+
+        actions.forEach(action => {
+            const card = document.createElement("div");
+            card.className = "approval-card";
+
+            const heading = document.createElement("div");
+            heading.className = "approval-title";
+            heading.textContent =
+                "Action #" + action.id + " — " + action.action_type;
+
+            const details = document.createElement("pre");
+            details.textContent = [
+                "Run ID: " + action.run_id,
+                "Status: " + action.status,
+                "Input: " + JSON.stringify(action.action_input, null, 2)
+            ].join("\n");
+
+            const approve = document.createElement("button");
+            approve.className = "approve-button";
+            approve.textContent = "Approve";
+            approve.onclick = () => reviewAction(action.id, "approve");
+
+            const reject = document.createElement("button");
+            reject.className = "reject-button";
+            reject.textContent = "Reject";
+            reject.onclick = () => reviewAction(action.id, "reject");
+
+            card.append(
+                heading,
+                details,
+                approve,
+                reject
+            );
+
+            approvalsElement.appendChild(card);
+        });
+    }
+
+    async function reviewAction(actionId, decision) {
+        try {
+            showMessage("Processing human review...");
+
+            const result = await apiRequest(
+                "/pending-actions/" + actionId + "/" + decision,
+                {
+                    method: "POST",
+                    body: JSON.stringify({
+                        reviewer: "demo-reviewer"
+                    })
+                }
+            );
+
+            showMessage(
+                decision === "approve"
+                    ? "Action approved. Agent resumption completed."
+                    : "Action rejected. Protected operation was not executed."
+            );
+
+            if (result.approval?.run_id) {
+                currentRunId = result.approval.run_id;
+            }
+
+            if (result.run_id) {
+                currentRunId = result.run_id;
+            }
+
+            if (currentRunId) {
+                runIdElement.textContent = "Run ID: " + currentRunId;
+            }
+
+            await refreshRun();
+            await refreshApprovals();
+
+        } catch (error) {
+            showMessage("Review failed: " + error.message);
+        }
+    }
+
+    refreshApprovals();
+</script>
+
+</body>
+</html>

@@ -1,7 +1,9 @@
 
+from pathlib import Path
 from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from src.agent import run_agent
@@ -24,8 +26,8 @@ from src.guardrails import _mask_pii
 
 
 app = FastAPI(
-    title="Business Operations Agent - Task 3",
-    description="Human approval, audit logging, and cost controls.",
+    title="Business Operations Agent - Task 4",
+    description="Agent execution, human approval, audit logging, and cost controls.",
     version="1.0.0",
 )
 
@@ -54,13 +56,33 @@ class ReviewRequest(BaseModel):
     )
 
 
+# --------------------------------------------------
+# Health check
+# --------------------------------------------------
+
 @app.get("/")
 def health():
     return {
         "status": "ok",
         "service": "Business Operations Agent",
-        "task": 3,
+        "task": 4,
     }
+
+
+# --------------------------------------------------
+# Task 4 demo interface
+# --------------------------------------------------
+
+@app.get("/demo", include_in_schema=False)
+def demo_page():
+    demo_file = (
+        Path(__file__).resolve().parent.parent
+        / "task-4-demo-and-presentation"
+        / "templates"
+        / "index.html"
+    )
+
+    return FileResponse(demo_file)
 
 
 # --------------------------------------------------
@@ -154,19 +176,16 @@ def approve_pending_action(
     request: ReviewRequest = ReviewRequest(),
 ):
     try:
-        # First, record the human approval and simulated execution.
         approval = approve_action(
             action_id=action_id,
             reviewer=request.reviewer,
         )
 
-        # Restore the run's execution status.
         update_run_status(
             approval["run_id"],
             "running",
         )
 
-        # Resume from the saved checkpoint.
         result = run_agent(
             goal="",
             run_id=approval["run_id"],
